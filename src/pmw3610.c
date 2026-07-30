@@ -463,8 +463,11 @@ static int pmw3610_report_data(const struct device *dev) {
     struct pixart_data *data = dev->data;
     const struct pixart_config *config = dev->config;
 
-#if IS_ENABLED(CONFIG_PMW3610_IGNORE_AFTER_REST) || IS_ENABLED(CONFIG_PMW3610_ANTI_WARP)
+#if IS_ENABLED(CONFIG_PMW3610_IGNORE_AFTER_REST) || IS_ENABLED(CONFIG_PMW3610_ANTI_WARP) ||        \
+    CONFIG_PMW3610_REPORT_INTERVAL_MIN > 0
     const int64_t now = k_uptime_get();
+#endif
+#if IS_ENABLED(CONFIG_PMW3610_IGNORE_AFTER_REST) || IS_ENABLED(CONFIG_PMW3610_ANTI_WARP)
     const int64_t passed = now - data->last_data;
 #endif
 
@@ -508,8 +511,11 @@ static int pmw3610_report_data(const struct device *dev) {
 #endif
 
 #if IS_ENABLED(CONFIG_PMW3610_ANTI_WARP)
+    // Compare magnitudes: a warp is just as likely to be reported as a large
+    // negative delta, which a one-sided `x > THRES` test lets through.
     if (passed > CONFIG_PMW3610_ANTI_WARP_INACTIVITY_MS &&
-        (x > CONFIG_PMW3610_ANTI_WARP_THRES || y > CONFIG_PMW3610_ANTI_WARP_THRES) &&
+        (x > CONFIG_PMW3610_ANTI_WARP_THRES || x < -CONFIG_PMW3610_ANTI_WARP_THRES ||
+         y > CONFIG_PMW3610_ANTI_WARP_THRES || y < -CONFIG_PMW3610_ANTI_WARP_THRES) &&
         data->data_ready) {
         data->last_data = now;
         data->data_index = CONFIG_PMW3610_IGNORE_FIRST_N / 2;
@@ -546,6 +552,18 @@ static int pmw3610_report_data(const struct device *dev) {
     data->dx += x;
     data->dy += y;
 
+#if CONFIG_PMW3610_REPORT_INTERVAL_MIN > 0
+    // Rate-limit outgoing reports. In RUN mode the sensor samples every 4ms, which
+    // is more HID traffic than a BLE link can drain at a 7.5-15ms connection
+    // interval, so the backlog grows while the ball is moving and the pointer
+    // trails behind. Deltas keep accumulating across skipped iterations and are
+    // emitted as one summed report, so throttling costs resolution in time but
+    // never loses movement.
+    if (now - data->last_rpt_time < CONFIG_PMW3610_REPORT_INTERVAL_MIN) {
+        return 0;
+    }
+#endif
+
     // fetch report value
     const int16_t rx = (int16_t)CLAMP(data->dx, INT16_MIN, INT16_MAX);
     const int16_t ry = (int16_t)CLAMP(data->dy, INT16_MIN, INT16_MAX);
@@ -553,6 +571,9 @@ static int pmw3610_report_data(const struct device *dev) {
     const bool have_y = ry != 0;
 
     if (have_x || have_y) {
+#if CONFIG_PMW3610_REPORT_INTERVAL_MIN > 0
+        data->last_rpt_time = now;
+#endif
         data->dx = 0;
         data->dy = 0;
         if (have_x) {

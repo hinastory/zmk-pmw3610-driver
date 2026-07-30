@@ -38,6 +38,10 @@ struct pixart_data {
 #if IS_ENABLED(CONFIG_PMW3610_IGNORE_AFTER_REST) || IS_ENABLED(CONFIG_PMW3610_ANTI_WARP)
     uint64_t                     last_data;
 #endif
+
+#if CONFIG_PMW3610_REPORT_INTERVAL_MIN > 0
+    int64_t                      last_rpt_time; // uptime of the last emitted input report
+#endif
 };
 
 // device config data structure
