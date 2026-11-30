@@ -70,6 +70,15 @@ config PMW3610_SMART_ALGORITHM
     The algorithm is used to extend the tracking acrocss a wider range of surfaces
     such as graniles and tiles.
 
+config PMW3610_SMART_ALGORITHM_OFF_BELOW
+    int "Shutter value below which the smart algorithm is switched off again"
+    default 45
+    range 0 45
+    depends on PMW3610_SMART_ALGORITHM
+    help
+      It is switched on above 45. The default 45 is the original behaviour,
+      no hysteresis. Lower values keep it on through brief bright patches.
+
 config PMW3610_SQUAL_LOG
     bool "PMW3610's surface quality (0-361) log"
     default n
