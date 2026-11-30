@@ -6,6 +6,7 @@
 
 #define DT_DRV_COMPAT pixart_pmw3610_efogtech
 
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/input/input.h>
@@ -20,6 +21,34 @@
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(pmw3610, CONFIG_PMW3610_LOG_LEVEL);
+
+#if IS_ENABLED(CONFIG_PMW3610_MOTION_STATS_LOG)
+// Debug only; updated from the sensor work item, read and cleared by its own
+// delayable work on the same system workqueue, so no locking is needed.
+static struct {
+    uint32_t samples, x_moves, y_moves, sum_ax, sum_ay, squal_sum, smart_toggles;
+    uint16_t squal_min, shutter_min, shutter_max;
+    int32_t net_x, net_y;
+} mstats;
+static struct k_work_delayable mstats_work;
+static void mstats_reset(void) {
+    memset(&mstats, 0, sizeof(mstats));
+    mstats.squal_min = 0xFFFF;
+    mstats.shutter_min = 0xFFFF;
+}
+static void mstats_work_cb(struct k_work *work) {
+    if (mstats.samples > 0) {
+        LOG_INF("STATS n=%u moveX=%u moveY=%u |X|=%u |Y|=%u netX=%d netY=%d "
+                "squal min=%u avg=%u shutter %u..%u smartToggles=%u",
+                mstats.samples, mstats.x_moves, mstats.y_moves, mstats.sum_ax, mstats.sum_ay,
+                mstats.net_x, mstats.net_y, mstats.squal_min * 2,
+                (mstats.squal_sum * 2) / mstats.samples, mstats.shutter_min, mstats.shutter_max,
+                mstats.smart_toggles);
+    }
+    mstats_reset();
+    k_work_schedule(&mstats_work, K_MSEC(1000));
+}
+#endif
 
 #if IS_ENABLED(CONFIG_PMW3610_SQUAL_LOG)
 static struct k_work_delayable squal_log_work;
@@ -393,6 +422,12 @@ static int pmw3610_async_init_configure(const struct device *dev) {
         return err;
     }
 
+#if IS_ENABLED(CONFIG_PMW3610_MOTION_STATS_LOG)
+    mstats_reset();
+    k_work_init_delayable(&mstats_work, mstats_work_cb);
+    k_work_schedule(&mstats_work, K_MSEC(1000));
+#endif
+
 #if IS_ENABLED(CONFIG_PMW3610_SQUAL_LOG)
     k_work_init_delayable(&squal_log_work, pmw3610_log_squal_work);
     k_work_schedule(&squal_log_work, K_MSEC(500 + CONFIG_PMW3610_SQUAL_LOG_INTERVAL));
@@ -490,6 +525,23 @@ static int pmw3610_report_data(const struct device *dev) {
     int16_t x = TOINT16((buf[PMW3610_X_L_POS] + ((buf[PMW3610_XY_H_POS] & 0xF0) << 4)), 12);
     int16_t y = TOINT16((buf[PMW3610_Y_L_POS] + ((buf[PMW3610_XY_H_POS] & 0x0F) << 8)), 12);
 	LOG_DBG("(sensor=%d) X: %4d, Y: %4d", config->id, x, y);
+#if IS_ENABLED(CONFIG_PMW3610_MOTION_STATS_LOG)
+    {
+        const uint16_t sq = buf[4];
+        const uint16_t sh = ((uint16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8) + buf[PMW3610_SHUTTER_L_POS];
+        mstats.samples++;
+        if (x) mstats.x_moves++;
+        if (y) mstats.y_moves++;
+        mstats.sum_ax += x < 0 ? -x : x;
+        mstats.sum_ay += y < 0 ? -y : y;
+        mstats.net_x += x;
+        mstats.net_y += y;
+        mstats.squal_sum += sq;
+        if (sq < mstats.squal_min) mstats.squal_min = sq;
+        if (sh < mstats.shutter_min) mstats.shutter_min = sh;
+        if (sh > mstats.shutter_max) mstats.shutter_max = sh;
+    }
+#endif
 
 #if IS_ENABLED(CONFIG_PMW3610_SWAP_XY)
     int16_t a = x;
@@ -530,10 +582,16 @@ static int pmw3610_report_data(const struct device *dev) {
     if (data->sw_smart_flag && shutter < 45) {
         pmw3610_write(dev, 0x32, 0x00);
         data->sw_smart_flag = false;
+#if IS_ENABLED(CONFIG_PMW3610_MOTION_STATS_LOG)
+        mstats.smart_toggles++;
+#endif
     }
     if (!data->sw_smart_flag && shutter > 45) {
         pmw3610_write(dev, 0x32, 0x80);
         data->sw_smart_flag = true;
+#if IS_ENABLED(CONFIG_PMW3610_MOTION_STATS_LOG)
+        mstats.smart_toggles++;
+#endif
     }
 #endif
 

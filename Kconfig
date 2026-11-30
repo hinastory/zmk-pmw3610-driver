@@ -76,6 +76,17 @@ config PMW3610_SQUAL_LOG
     help
       Enable only for debugging! Will prevent sensors from going to rest.
 
+config PMW3610_MOTION_STATS_LOG
+    bool "Log per-second motion statistics (debug only)"
+    default n
+    help
+      Once a second while the ball moves, log at INFO: samples read, how many
+      had X or Y motion, summed |X| and |Y| counts, surface quality from the
+      burst (min/avg), shutter (min/max) and how often the smart algorithm
+      toggled. For telling a sensor that reads one axis poorly on a given
+      ball from one that cannot see the ball at all. Values are raw, before
+      SWAP/INVERT.
+
 config PMW3610_SQUAL_LOG_INTERVAL
     int "PMW3610's surface quality log interval"
     default 512
