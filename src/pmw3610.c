@@ -527,7 +527,12 @@ static int pmw3610_report_data(const struct device *dev) {
 #ifdef CONFIG_PMW3610_SMART_ALGORITHM
     const int16_t shutter = ((int16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8)
                     + buf[PMW3610_SHUTTER_L_POS];
-    if (data->sw_smart_flag && shutter < 45) {
+    // Hysteresis: the stock code switched on at >45 and off at <45, so a
+    // surface whose shutter hovers near 45 (a metallic ball in one rolling
+    // direction, measured 2026-12-01: shutter 27..53, 7-8 toggles a second,
+    // that axis reading a fifth of its normal counts) rewrote the register
+    // several times a second.
+    if (data->sw_smart_flag && shutter < CONFIG_PMW3610_SMART_ALGORITHM_OFF_BELOW) {
         pmw3610_write(dev, 0x32, 0x00);
         data->sw_smart_flag = false;
     }
