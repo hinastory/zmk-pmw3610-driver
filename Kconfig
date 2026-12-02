@@ -96,6 +96,17 @@ config PMW3610_MOTION_STATS_LOG
       ball from one that cannot see the ball at all. Values are raw, before
       SWAP/INVERT.
 
+config PMW3610_DEBUG_MODE_SWEEP
+    bool "Cycle sensor modes every few seconds (debug only)"
+    default n
+    depends on PMW3610_MOTION_STATS_LOG
+    help
+      Every 4 seconds switch to the next of four modes and name it in the
+      STATS line: run rate 8ms or 2ms (performance register 0x00 / 0x0e),
+      times smart algorithm (register 0x32) forced on or off. The automatic
+      smart switching is disabled while this is on. For finding which
+      setting reads a given ball best without reflashing per setting.
+
 config PMW3610_SQUAL_LOG_INTERVAL
     int "PMW3610's surface quality log interval"
     default 512

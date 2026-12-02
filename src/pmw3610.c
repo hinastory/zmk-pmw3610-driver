@@ -26,26 +26,56 @@ LOG_MODULE_REGISTER(pmw3610, CONFIG_PMW3610_LOG_LEVEL);
 // Debug only; updated from the sensor work item, read and cleared by its own
 // delayable work on the same system workqueue, so no locking is needed.
 static struct {
-    uint32_t samples, x_moves, y_moves, sum_ax, sum_ay, squal_sum, smart_toggles;
+    uint32_t samples, x_moves, y_moves, sum_ax, sum_ay, squal_sum, smart_toggles, x_flips, y_flips;
+    int16_t last_x, last_y; // last non-zero value per axis, kept across resets
     uint16_t squal_min, shutter_min, shutter_max;
     int32_t net_x, net_y;
 } mstats;
 static struct k_work_delayable mstats_work;
 static void mstats_reset(void) {
+    const int16_t lx = mstats.last_x, ly = mstats.last_y;
     memset(&mstats, 0, sizeof(mstats));
+    mstats.last_x = lx;
+    mstats.last_y = ly;
     mstats.squal_min = 0xFFFF;
     mstats.shutter_min = 0xFFFF;
 }
+#if IS_ENABLED(CONFIG_PMW3610_DEBUG_MODE_SWEEP)
+static int pmw3610_write(const struct device *dev, const uint8_t reg, const uint8_t val);
+static const struct device *sweep_dev;
+static const char *const sweep_names[] = {"8ms+smart", "2ms+smart", "8ms-smart", "2ms-smart"};
+static const uint8_t sweep_perf[] = {0x00, 0x0e, 0x00, 0x0e};
+static const uint8_t sweep_smart[] = {0x80, 0x80, 0x00, 0x00};
+static uint32_t sweep_tick;
+static uint8_t sweep_mode;
+#endif
 static void mstats_work_cb(struct k_work *work) {
+#if IS_ENABLED(CONFIG_PMW3610_DEBUG_MODE_SWEEP)
+    const char *mode = sweep_names[sweep_mode];
+#else
+    const char *mode = "auto";
+#endif
     if (mstats.samples > 0) {
-        LOG_INF("STATS n=%u moveX=%u moveY=%u |X|=%u |Y|=%u netX=%d netY=%d "
-                "squal min=%u avg=%u shutter %u..%u smartToggles=%u",
-                mstats.samples, mstats.x_moves, mstats.y_moves, mstats.sum_ax, mstats.sum_ay,
-                mstats.net_x, mstats.net_y, mstats.squal_min * 2,
-                (mstats.squal_sum * 2) / mstats.samples, mstats.shutter_min, mstats.shutter_max,
-                mstats.smart_toggles);
+        LOG_INF("STATS mode=%s n=%u moveX=%u moveY=%u |X|=%u |Y|=%u netX=%d netY=%d "
+                "flipX=%u flipY=%u squal min=%u avg=%u shutter %u..%u smartToggles=%u",
+                mode, mstats.samples, mstats.x_moves, mstats.y_moves, mstats.sum_ax,
+                mstats.sum_ay, mstats.net_x, mstats.net_y, mstats.x_flips, mstats.y_flips,
+                mstats.squal_min * 2, (mstats.squal_sum * 2) / mstats.samples,
+                mstats.shutter_min, mstats.shutter_max, mstats.smart_toggles);
     }
     mstats_reset();
+#if IS_ENABLED(CONFIG_PMW3610_DEBUG_MODE_SWEEP)
+    if (sweep_dev) {
+        if (++sweep_tick % 4 == 0) {
+            sweep_mode = (sweep_mode + 1) % 4;
+            LOG_INF("SWEEP -> %s", sweep_names[sweep_mode]);
+        }
+        // Rewritten every second: activity-state changes reset the
+        // performance register behind our back.
+        pmw3610_write(sweep_dev, PMW3610_REG_PERFORMANCE, sweep_perf[sweep_mode]);
+        pmw3610_write(sweep_dev, 0x32, sweep_smart[sweep_mode]);
+    }
+#endif
     k_work_schedule(&mstats_work, K_MSEC(1000));
 }
 #endif
@@ -423,6 +453,9 @@ static int pmw3610_async_init_configure(const struct device *dev) {
     }
 
 #if IS_ENABLED(CONFIG_PMW3610_MOTION_STATS_LOG)
+#if IS_ENABLED(CONFIG_PMW3610_DEBUG_MODE_SWEEP)
+    sweep_dev = dev;
+#endif
     mstats_reset();
     k_work_init_delayable(&mstats_work, mstats_work_cb);
     k_work_schedule(&mstats_work, K_MSEC(1000));
@@ -530,8 +563,16 @@ static int pmw3610_report_data(const struct device *dev) {
         const uint16_t sq = buf[4];
         const uint16_t sh = ((uint16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8) + buf[PMW3610_SHUTTER_L_POS];
         mstats.samples++;
-        if (x) mstats.x_moves++;
-        if (y) mstats.y_moves++;
+        if (x) {
+            mstats.x_moves++;
+            if ((x > 0) != (mstats.last_x > 0) && mstats.last_x) mstats.x_flips++;
+            mstats.last_x = x;
+        }
+        if (y) {
+            mstats.y_moves++;
+            if ((y > 0) != (mstats.last_y > 0) && mstats.last_y) mstats.y_flips++;
+            mstats.last_y = y;
+        }
         mstats.sum_ax += x < 0 ? -x : x;
         mstats.sum_ay += y < 0 ? -y : y;
         mstats.net_x += x;
@@ -576,7 +617,7 @@ static int pmw3610_report_data(const struct device *dev) {
     }
 #endif
 
-#ifdef CONFIG_PMW3610_SMART_ALGORITHM
+#if defined(CONFIG_PMW3610_SMART_ALGORITHM) && !IS_ENABLED(CONFIG_PMW3610_DEBUG_MODE_SWEEP)
     const int16_t shutter = ((int16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8)
                     + buf[PMW3610_SHUTTER_L_POS];
     // Hysteresis: the stock code switched on at >45 and off at <45, so a
